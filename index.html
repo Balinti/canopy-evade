@@ -1,0 +1,1179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Canopy Sling — One-Tap Jungle Pendulum Game</title>
+<meta name="description" content="Swing through the jungle canopy with one tap. Release at the perfect arc to grip the next branch. Free hyper-casual game — no install needed.">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<meta name="theme-color" content="#1a3a1a">
+<meta property="og:title" content="Canopy Sling — One-Tap Jungle Pendulum Game">
+<meta property="og:description" content="Swing through the jungle canopy with one tap. Release at the perfect arc to grip the next branch.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://balinti.github.io/canopy-evade/">
+<meta property="og:image" content="https://balinti.github.io/canopy-evade/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Canopy Sling — One-Tap Jungle Pendulum Game">
+<meta name="twitter:description" content="Swing through the jungle canopy with one tap. Release at the perfect arc to grip the next branch.">
+<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-4099346100621490" crossorigin="anonymous"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#0a1a0a;display:flex;align-items:center;justify-content:center;overflow:hidden;font-family:'Segoe UI',system-ui,sans-serif}
+#wrap{position:relative;width:100%;max-width:420px;height:100%;max-height:750px}
+canvas{display:block;width:100%;height:100%;touch-action:none}
+#ui{position:absolute;top:0;left:0;width:100%;pointer-events:none}
+#score-box{position:absolute;top:16px;left:50%;transform:translateX(-50%);text-align:center;color:#fff;text-shadow:0 2px 8px #000a}
+#score-main{font-size:2.2rem;font-weight:700;line-height:1}
+#score-sub{font-size:0.75rem;opacity:0.7;margin-top:2px;letter-spacing:1px}
+#combo-box{position:absolute;top:70px;left:50%;transform:translateX(-50%);font-size:1rem;font-weight:700;color:#ffd700;text-shadow:0 0 12px #ffd700;opacity:0;transition:opacity 0.3s}
+#phase-box{position:absolute;top:14px;right:14px;font-size:0.65rem;letter-spacing:1.5px;color:#8fb88f;text-shadow:0 1px 4px #000a}
+#crack-box{position:absolute;top:14px;left:14px;font-size:0.85rem;color:#ff6666;text-shadow:0 0 8px #f00}
+#challenge-banner{position:absolute;top:0;left:0;width:100%;background:linear-gradient(90deg,#2a5a2a,#1a3a1a);border-bottom:1px solid #4a8a4a;padding:8px 14px;font-size:0.75rem;color:#8fdf8f;display:none;pointer-events:auto}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+  <div id="ui">
+    <div id="challenge-banner"></div>
+    <div id="score-box">
+      <div id="score-main">0</div>
+      <div id="score-sub">BEST: 0</div>
+    </div>
+    <div id="combo-box">×1</div>
+    <div id="phase-box">GROVE</div>
+    <div id="crack-box"></div>
+  </div>
+</div>
+<script>
+(()=>{
+'use strict';
+
+// ─── Canvas setup ───────────────────────────────────────────────────────────
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const wrap = document.getElementById('wrap');
+let W, H, DPR;
+
+function resize(){
+  const r = wrap.getBoundingClientRect();
+  W = r.width; H = r.height;
+  DPR = Math.min(window.devicePixelRatio||1, 3);
+  canvas.width = W * DPR;
+  canvas.height = H * DPR;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ─── DOM refs ───────────────────────────────────────────────────────────────
+const scoreMain = document.getElementById('score-main');
+const scoreSub  = document.getElementById('score-sub');
+const comboBox  = document.getElementById('combo-box');
+const phaseBox  = document.getElementById('phase-box');
+const crackBox  = document.getElementById('crack-box');
+const chalBanner= document.getElementById('challenge-banner');
+
+// ─── Persistent state ───────────────────────────────────────────────────────
+let best = +localStorage.getItem('canopy_best')||0;
+let bestCombo = +localStorage.getItem('canopy_bestCombo')||0;
+
+// ─── Challenge param ────────────────────────────────────────────────────────
+const urlParams = new URLSearchParams(location.search);
+const challengeScore = +urlParams.get('challenge')||0;
+const challengePhase = urlParams.get('phase')||'';
+if(challengeScore){
+  chalBanner.style.display='block';
+  chalBanner.textContent = `🎯 Challenge: Beat ${challengeScore} pts (reached ${challengePhase||'GROVE'})`;
+}
+
+// ─── Phase definitions ───────────────────────────────────────────────────────
+const PHASES = [
+  {name:'GROVE',      minScore:0,   color:'#7ddf7d', gripW:0.38, hazardChance:0,    beehive:false, moving:false, dual:false},
+  {name:'CANOPY',     minScore:16,  color:'#d4e640', gripW:0.28, hazardChance:0.25, beehive:false, moving:false, dual:false},
+  {name:'HIGH CANOPY',minScore:36,  color:'#f0a830', gripW:0.20, hazardChance:0.35, beehive:true,  moving:false, dual:false},
+  {name:'STORM LAYER',minScore:61,  color:'#f06040', gripW:0.15, hazardChance:0.45, beehive:true,  moving:true,  dual:false},
+  {name:'APEX',       minScore:91,  color:'#cc44ff', gripW:0.12, hazardChance:0.55, beehive:true,  moving:true,  dual:true},
+];
+
+// ─── Game state ─────────────────────────────────────────────────────────────
+let state = 'start';
+let score = 0;
+let combo = 0;
+let maxCombo = 0;
+let cracks = 0;
+let deathCause = '';
+let phaseIdx = 0;
+let slowMo = false;
+let slowMoTimer = 0;
+let shake = {x:0, y:0, t:0};
+let particles = [];
+let bgHue = 120;
+
+// Parallax layers
+let fog = {x:0};
+let midLayer = [];
+let fgLayer  = [];
+
+// Anchors
+let anchors = [];
+let nextAnchorX = 0;
+
+// Monkey / pendulum state
+let monkey = {
+  // Current anchor
+  anchorX:0, anchorY:0,
+  // Rope length
+  ropeLen:0,
+  // Pendulum angle (0=straight down)
+  angle:0,
+  // Angular velocity
+  avel:0,
+  // Position (tip of rope = monkey)
+  x:0, y:0,
+  // Fly state
+  flying:false,
+  vx:0, vy:0,
+  // Trail
+  trail:[],
+  // Vine color hue
+  vineHue:60,
+};
+
+// Active hazards on anchors
+let hazards = [];
+
+// ─── Seeded RNG for challenge seeds ─────────────────────────────────────────
+let rngSeed = Date.now();
+function mulberry32(a){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return ((t^t>>>14)>>>0)/4294967296}
+let _rngState = rngSeed;
+function rng(){_rngState=(_rngState*1664525+1013904223)>>>0;return _rngState/0xFFFFFFFF}
+
+// ─── Init / reset ────────────────────────────────────────────────────────────
+function initGame(){
+  score=0; combo=0; maxCombo=0; cracks=0; phaseIdx=0;
+  deathCause=''; slowMo=false; slowMoTimer=0;
+  particles=[];
+  _rngState = Date.now();
+
+  // Parallax setup
+  midLayer=[];
+  fgLayer=[];
+  for(let i=0;i<8;i++){
+    midLayer.push({x:i*W/4, y:rng()*H*0.5+50, w:80+rng()*120, h:30+rng()*40, hue:100+rng()*40});
+    fgLayer.push({x:i*W/5,  y:H*0.7+rng()*80,  w:40+rng()*60,  h:15+rng()*20});
+  }
+
+  // First anchor is directly above monkey
+  const startX = W * 0.25;
+  const startY = H * 0.28;
+  anchors = [];
+  spawnAnchor(startX, startY, true);
+
+  // Pre-populate a few anchors ahead
+  nextAnchorX = startX;
+  for(let i=0;i<3;i++) spawnNextAnchor();
+
+  // Attach monkey to first anchor
+  attachToAnchor(anchors[0]);
+
+  updateScoreUI();
+  updatePhaseUI();
+  crackBox.textContent='';
+  comboBox.style.opacity='0';
+}
+
+function getPhase(){
+  let p=PHASES[0];
+  for(let i=PHASES.length-1;i>=0;i--){
+    if(score>=PHASES[i].minScore){p=PHASES[i];phaseIdx=i;break;}
+  }
+  return p;
+}
+
+// ─── Anchor spawning ─────────────────────────────────────────────────────────
+function spawnAnchor(x, y, isFirst){
+  const ph = getPhase();
+  const gripFrac = ph.gripW;
+
+  // Branch visual: stump radius
+  const r = 18 + rng()*10;
+  const gripHalf = r * gripFrac; // half-size of grip zone
+
+  let hazardType = null;
+  if(!isFirst && rng()<ph.hazardChance){
+    const roll = rng();
+    if(roll<0.33) hazardType = 'thorn';
+    else if(roll<0.66 && ph.beehive) hazardType = 'beehive';
+    else hazardType = 'spider';
+  }
+
+  // Moving anchor data
+  let moving = !isFirst && ph.moving && rng()<0.3;
+  let moveDir = rng()>0.5?1:-1;
+  let moveAmp = W*0.1;
+  let moveSpeed = 0.8+rng()*0.6;
+  let movePhase = rng()*Math.PI*2;
+  let baseX = x;
+
+  anchors.push({
+    x, y, r, gripHalf,
+    hazardType,
+    moving, moveDir, moveAmp, moveSpeed, movePhase, baseX,
+    gripped:false,
+    cracked:false,
+    age:0,
+    // Dual anchor fade
+    dual: false,
+    dualTimer: 0,
+  });
+}
+
+function spawnNextAnchor(){
+  const ph = getPhase();
+  const last = anchors[anchors.length-1];
+
+  // Horizontal distance: 180–320px
+  const minDist = 180 + score*0.4;
+  const maxDist = Math.min(320 + score*0.3, 420);
+  const dx = minDist + rng()*(maxDist-minDist);
+
+  // Vertical: ±120px from last
+  const dy = (rng()-0.5)*240;
+  let ny = (last?last.y:H*0.3) + dy;
+  ny = Math.max(H*0.1, Math.min(H*0.55, ny));
+
+  const nx = (last?last.x:0) + dx;
+  spawnAnchor(nx, ny, false);
+
+  // Dual anchor for APEX
+  if(ph.dual && rng()<0.4){
+    const a = anchors[anchors.length-1];
+    a.dual = true;
+    a.dualTimer = 0.8; // seconds before vanish
+  }
+
+  nextAnchorX = nx;
+}
+
+// ─── Monkey attach/release ───────────────────────────────────────────────────
+function attachToAnchor(anchor){
+  monkey.anchorX = anchor.x;
+  monkey.anchorY = anchor.y;
+  // Rope length: moderate
+  monkey.ropeLen = 90 + rng()*40;
+  // Start angle: slightly left of straight-down so monkey swings right
+  monkey.angle = -Math.PI/4 - rng()*0.3;
+  monkey.avel  = 0;
+  monkey.flying = false;
+  monkey.trail = [];
+  anchor.gripped = true;
+  updateMonkeyPos();
+}
+
+function updateMonkeyPos(){
+  monkey.x = monkey.anchorX + Math.sin(monkey.angle)*monkey.ropeLen;
+  monkey.y = monkey.anchorY + Math.cos(monkey.angle)*monkey.ropeLen;
+}
+
+function releaseMonkey(){
+  if(monkey.flying) return;
+  monkey.flying = true;
+  // Velocity from pendulum motion
+  const spd = monkey.avel * monkey.ropeLen;
+  monkey.vx = Math.cos(monkey.angle) * spd;
+  monkey.vy = -Math.sin(monkey.angle) * spd;
+  // Clamp horizontal to always move forward
+  if(monkey.vx < 100) monkey.vx = Math.max(monkey.vx, 60);
+
+  // Whip particles
+  for(let i=0;i<14;i++){
+    const a = monkey.angle + (rng()-0.5)*1.5;
+    const s = 60+rng()*140;
+    particles.push({x:monkey.x,y:monkey.y, vx:Math.cos(a)*s, vy:Math.sin(a)*s,
+      life:1, maxLife:1, r:2+rng()*3, hue:100+rng()*60, type:'leaf'});
+  }
+}
+
+// ─── Scroll world ────────────────────────────────────────────────────────────
+// Everything scrolls so monkey stays at ~30% from left
+const MONKEY_TARGET_X = 0.28;
+
+function getScrollSpeed(){
+  if(monkey.flying) return monkey.vx * 0.016; // rough
+  return 0;
+}
+
+let scrollX = 0; // total world scroll
+
+function updateScroll(dt){
+  // Target: monkey.x ≈ W * MONKEY_TARGET_X
+  const target = W * MONKEY_TARGET_X;
+  const diff = monkey.x - target;
+  // Smooth scroll
+  const scrollDelta = diff * Math.min(1, dt*6);
+  scrollX += scrollDelta;
+
+  // Shift everything
+  monkey.anchorX -= scrollDelta;
+  monkey.x -= scrollDelta;
+  for(let a of anchors) {
+    a.x -= scrollDelta;
+    if(a.moving) a.baseX -= scrollDelta;
+  }
+  for(let p of particles) p.x -= scrollDelta;
+
+  // Parallax layers
+  fog.x = (fog.x - scrollDelta*0.05 + W*2) % (W*2);
+  for(let m of midLayer){ m.x -= scrollDelta*0.4; if(m.x<-200) m.x+=W+400; }
+  for(let f of fgLayer){  f.x -= scrollDelta*0.9; if(f.x<-100) f.x+=W+200; }
+}
+
+// ─── Collision / grip ────────────────────────────────────────────────────────
+function tryGrip(){
+  // Find closest ungripped anchor that monkey is near
+  for(let a of anchors){
+    if(a.gripped) continue;
+    const dx = monkey.x - a.x;
+    const dy = monkey.y - a.y;
+    const dist = Math.sqrt(dx*dx+dy*dy);
+    if(dist < a.r + 12){
+      // Check if hazard blocks
+      const distFromCenter = Math.abs(dx);
+      if(a.hazardType && isHazardBlocking(a)){
+        // If hazard is in grip zone, crack or die
+        triggerCrack('Hazard in grip zone');
+        return;
+      }
+
+      // Check grip quality
+      const edgeFrac = distFromCenter / a.r;
+      if(edgeFrac < a.gripHalf/a.r){
+        // Perfect / good grip
+        const isPerfect = edgeFrac < a.gripHalf*0.3/a.r;
+        onGoodGrip(a, isPerfect);
+      } else {
+        // Edge = crack
+        triggerCrack('Edge grip');
+      }
+      return;
+    }
+  }
+}
+
+function isHazardBlocking(anchor){
+  if(!anchor.hazardType) return false;
+  // Beehive drifts across, spider blocks periodically
+  if(anchor.hazardType==='thorn') return true; // thorns always block
+  if(anchor.hazardType==='beehive'){
+    // Beehive oscillates; block when near center
+    const t = anchor.age;
+    const beeX = Math.sin(t*2)*anchor.r*0.8;
+    return Math.abs(beeX) < anchor.gripHalf*0.5;
+  }
+  if(anchor.hazardType==='spider'){
+    // Spider blocks every 1.5s for 0.5s
+    const cycle = anchor.age % 1.5;
+    return cycle < 0.4;
+  }
+  return false;
+}
+
+function onGoodGrip(anchor, isPerfect){
+  combo++;
+  if(combo>maxCombo) maxCombo=combo;
+  score++;
+
+  // Vine color ramp
+  if(combo===1) monkey.vineHue=60;
+  else if(combo===2) monkey.vineHue=45;
+  else if(combo===3) monkey.vineHue=30;
+  else if(combo===4) monkey.vineHue=15;
+  else monkey.vineHue=280; // purple
+
+  // Particles
+  const col = isPerfect?`hsl(45,100%,60%)`:`hsl(${monkey.vineHue},80%,55%)`;
+  for(let i=0;i<(isPerfect?18:8);i++){
+    const a = rng()*Math.PI*2;
+    const s = 80+rng()*160;
+    particles.push({x:anchor.x,y:anchor.y, vx:Math.cos(a)*s, vy:Math.sin(a)*s,
+      life:1,maxLife:1,r:3+rng()*4, hue:isPerfect?45:monkey.vineHue, type:'ring'});
+  }
+
+  // Screen bounce on perfect
+  if(isPerfect){
+    shake.y=-4; shake.t=0.2;
+    // Gold ring burst
+    for(let i=0;i<6;i++){
+      const a2 = i/6*Math.PI*2;
+      particles.push({x:anchor.x,y:anchor.y, vx:Math.cos(a2)*60, vy:Math.sin(a2)*60,
+        life:1,maxLife:1,r:6,hue:45,type:'ring',ring:true,ringR:0,ringGrow:80});
+    }
+  }
+
+  attachToAnchor(anchor);
+  updateScoreUI();
+  showCombo();
+
+  // Spawn more anchors
+  while(anchors[anchors.length-1].x < W*1.8) spawnNextAnchor();
+}
+
+function triggerCrack(cause){
+  cracks++;
+  deathCause = cause;
+  combo=0;
+  monkey.vineHue=60;
+
+  // Flash red
+  shake.x=6; shake.t=0.25;
+
+  if(cracks>=3){
+    triggerDeath('Crack #3: '+cause);
+    return;
+  }
+
+  // Small crack particles
+  for(let i=0;i<10;i++){
+    const a=rng()*Math.PI*2;
+    particles.push({x:monkey.x,y:monkey.y, vx:Math.cos(a)*80, vy:Math.sin(a)*80,
+      life:0.8,maxLife:0.8,r:2+rng()*3,hue:0,type:'spark'});
+  }
+
+  // Still attach to nearby anchor even on crack (closest)
+  let nearest=null, nearD=Infinity;
+  for(let a of anchors){
+    if(a.gripped) continue;
+    const dx=monkey.x-a.x, dy=monkey.y-a.y;
+    const d=Math.sqrt(dx*dx+dy*dy);
+    if(d<nearD){nearD=d;nearest=a;}
+  }
+  if(nearest && nearD<nearest.r+20){
+    attachToAnchor(nearest);
+  } else {
+    triggerDeath('Missed the grip zone');
+  }
+
+  updateCrackUI();
+}
+
+function triggerDeath(cause){
+  deathCause = cause;
+  // Slow-mo death
+  slowMo = true;
+  slowMoTimer = 0.6;
+  shake.x=8; shake.t=0.5;
+
+  // Death particles
+  for(let i=0;i<20;i++){
+    const a=rng()*Math.PI*2;
+    const s=40+rng()*200;
+    particles.push({x:monkey.x,y:monkey.y, vx:Math.cos(a)*s, vy:Math.sin(a)*s,
+      life:1.2,maxLife:1.2,r:3+rng()*5,hue:0+rng()*30,type:'spark'});
+  }
+}
+
+// ─── Update UI ───────────────────────────────────────────────────────────────
+function updateScoreUI(){
+  scoreMain.textContent = score;
+  scoreSub.textContent  = `BEST: ${best}`;
+}
+
+function updatePhaseUI(){
+  const ph = getPhase();
+  phaseBox.textContent = ph.name;
+  phaseBox.style.color = ph.color;
+}
+
+function updateCrackUI(){
+  if(cracks===0){ crackBox.textContent=''; return; }
+  let s='';
+  for(let i=0;i<3;i++) s += i<cracks ? '💀' : '○';
+  crackBox.textContent = s;
+  crackBox.style.color = cracks===2?'#ff3333':'#ff8866';
+}
+
+let comboFadeTimer=0;
+function showCombo(){
+  if(combo<2){ comboBox.style.opacity='0'; return; }
+  const ph=getPhase();
+  comboBox.textContent = `×${combo}`;
+  comboBox.style.color = `hsl(${monkey.vineHue},100%,60%)`;
+  comboBox.style.textShadow = `0 0 16px hsl(${monkey.vineHue},100%,50%)`;
+  comboBox.style.opacity='1';
+  comboFadeTimer=2.5;
+}
+
+// ─── Main loop ───────────────────────────────────────────────────────────────
+let last=0;
+function loop(ts){
+  requestAnimationFrame(loop);
+  const rawDt = Math.min((ts-last)/1000, 0.05);
+  last=ts;
+
+  if(state==='playing'){
+    const dt = slowMo ? rawDt*0.2 : rawDt;
+    update(dt, rawDt);
+  }
+
+  render();
+}
+
+function update(dt, rawDt){
+  bgHue = (bgHue+rawDt*2)%360;
+
+  // Slow-mo countdown
+  if(slowMo){
+    slowMoTimer -= rawDt;
+    if(slowMoTimer<=0){
+      slowMo=false;
+      // Transition to game over
+      if(score>best){ best=score; localStorage.setItem('canopy_best',best); }
+      if(maxCombo>bestCombo){ bestCombo=maxCombo; localStorage.setItem('canopy_bestCombo',bestCombo); }
+      state='gameover';
+      return;
+    }
+  }
+
+  // Shake decay
+  shake.t -= rawDt;
+  if(shake.t<=0){ shake.x=0; shake.y=0; shake.t=0; }
+  else {
+    shake.x *= 0.85;
+    shake.y *= 0.85;
+  }
+
+  // Combo fade
+  comboFadeTimer -= rawDt;
+  if(comboFadeTimer<=0) comboBox.style.opacity='0';
+
+  // Anchor age + moving anchors
+  for(let a of anchors){
+    a.age += dt;
+    if(a.moving){
+      a.x = a.baseX + Math.sin(a.age*a.moveSpeed+a.movePhase)*a.moveAmp*a.moveDir;
+    }
+    // Dual timer
+    if(a.dual && !a.gripped){
+      a.dualTimer -= dt;
+    }
+  }
+  // Remove expired dual anchors (the choice vanished)
+  anchors = anchors.filter(a=> !(a.dual && a.dualTimer<=0 && !a.gripped));
+
+  // Remove anchors far behind
+  anchors = anchors.filter(a=> a.x > -200);
+
+  // Ensure enough anchors ahead
+  while(anchors.length<5 || anchors[anchors.length-1].x < W*2) spawnNextAnchor();
+
+  // Pendulum physics
+  if(!monkey.flying){
+    const gravity = 1200; // px/s²
+    const angularAccel = -(gravity/monkey.ropeLen)*Math.sin(monkey.angle);
+    monkey.avel += angularAccel*dt;
+    monkey.avel *= 0.995; // slight damping
+    monkey.angle += monkey.avel*dt;
+    updateMonkeyPos();
+
+    // Update anchor position (monkey is attached, follow moving anchor)
+    const att = anchors.find(a=>a.gripped);
+    if(att){
+      monkey.anchorX = att.x;
+      monkey.anchorY = att.y;
+      updateMonkeyPos();
+    }
+  } else {
+    // Fly
+    const gravity = 900;
+    monkey.vy += gravity*dt;
+    monkey.x += monkey.vx*dt;
+    monkey.y += monkey.vy*dt;
+
+    // Trail
+    monkey.trail.push({x:monkey.x,y:monkey.y,t:0.4});
+
+    // Check grip
+    tryGrip();
+
+    // Death: fell off bottom or went too far right without gripping
+    if(monkey.y > H+60){
+      triggerDeath('Missed the grip zone');
+    }
+    // If flew past all anchors
+    if(monkey.x > W*2){
+      triggerDeath('Missed the grip zone');
+    }
+  }
+
+  // Trail decay
+  monkey.trail = monkey.trail.filter(t=>{ t.t-=rawDt; return t.t>0; });
+
+  // Scroll
+  updateScroll(dt);
+
+  // Particles
+  for(let p of particles){
+    p.x += p.vx*dt;
+    p.y += p.vy*dt;
+    p.vy += 200*dt;
+    p.vx *= 0.97;
+    p.life -= rawDt;
+    if(p.ring && p.ringR!==undefined) p.ringR += p.ringGrow*dt;
+  }
+  particles = particles.filter(p=>p.life>0);
+
+  updatePhaseUI();
+}
+
+// ─── Render ──────────────────────────────────────────────────────────────────
+function render(){
+  ctx.save();
+  ctx.translate(Math.round(shake.x*(shake.t>0?1:0)), Math.round(shake.y*(shake.t>0?1:0)));
+
+  if(state==='start') renderStart();
+  else if(state==='gameover') renderGameOver();
+  else renderGame();
+
+  ctx.restore();
+}
+
+function renderGame(){
+  // Sky gradient
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,`hsl(${(bgHue+200)%360},40%,8%)`);
+  sky.addColorStop(1,`hsl(${(bgHue+160)%360},35%,14%)`);
+  ctx.fillStyle=sky;
+  ctx.fillRect(0,0,W,H);
+
+  // Fog layer
+  renderFog();
+  // Mid canopy
+  renderMidLayer();
+
+  // Anchors
+  for(let a of anchors) renderAnchor(a);
+
+  // Vine / rope
+  renderVine();
+
+  // Monkey
+  renderMonkey();
+
+  // Trail
+  renderTrail();
+
+  // Foreground
+  renderFgLayer();
+
+  // Particles
+  renderParticles();
+}
+
+function renderFog(){
+  ctx.save();
+  ctx.globalAlpha=0.12;
+  for(let i=0;i<3;i++){
+    const x = (fog.x + i*W*0.7) % (W*2) - W*0.5;
+    const grad = ctx.createRadialGradient(x,H*0.35,0,x,H*0.35,W*0.7);
+    grad.addColorStop(0,'rgba(180,255,180,1)');
+    grad.addColorStop(1,'rgba(0,0,0,0)');
+    ctx.fillStyle=grad;
+    ctx.fillRect(0,0,W,H);
+  }
+  ctx.restore();
+}
+
+function renderMidLayer(){
+  ctx.save();
+  for(let m of midLayer){
+    ctx.fillStyle=`hsl(${m.hue},30%,12%)`;
+    ctx.beginPath();
+    // Canopy silhouette blob
+    ctx.ellipse(m.x,m.y,m.w,m.h,0,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderFgLayer(){
+  ctx.save();
+  ctx.globalAlpha=0.6;
+  for(let f of fgLayer){
+    ctx.fillStyle='rgba(0,20,0,0.8)';
+    ctx.fillRect(f.x-f.w/2, f.y, f.w, f.h);
+    // Leaves
+    ctx.fillStyle='rgba(20,60,20,0.7)';
+    for(let i=0;i<3;i++){
+      ctx.beginPath();
+      ctx.ellipse(f.x-f.w/2+i*f.w/2, f.y, f.w*0.3, f.h*0.8, (i-1)*0.4, 0, Math.PI*2);
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function renderAnchor(a){
+  ctx.save();
+
+  // Fade for dual timer
+  let alpha = 1;
+  if(a.dual && a.dualTimer<0.3) alpha = a.dualTimer/0.3;
+  ctx.globalAlpha = alpha;
+
+  // Branch stump
+  ctx.fillStyle='#5a3a1a';
+  ctx.beginPath();
+  ctx.roundRect(a.x-a.r, a.y-8, a.r*2, 18, 5);
+  ctx.fill();
+
+  // Moss top
+  ctx.fillStyle='#3a7a2a';
+  ctx.beginPath();
+  ctx.ellipse(a.x, a.y-6, a.r*0.9, 7, 0, 0, Math.PI*2);
+  ctx.fill();
+
+  // Grip zone highlight
+  const ph = getPhase();
+  const gw = a.gripHalf;
+  const gripCol = a.gripped ? 'rgba(100,255,100,0.2)' : 'rgba(255,255,100,0.35)';
+  ctx.fillStyle = gripCol;
+  ctx.fillRect(a.x-gw, a.y-9, gw*2, 16);
+
+  // Hazard
+  if(a.hazardType && !a.gripped){
+    renderHazard(a);
+  }
+
+  ctx.restore();
+}
+
+function renderHazard(a){
+  ctx.save();
+  const t = a.age;
+
+  if(a.hazardType==='thorn'){
+    // Red spikes
+    ctx.strokeStyle='#ff4444';
+    ctx.lineWidth=2;
+    for(let i=-1;i<=1;i++){
+      ctx.beginPath();
+      ctx.moveTo(a.x+i*10, a.y-8);
+      ctx.lineTo(a.x+i*10, a.y-22);
+      ctx.stroke();
+      // Thorn barbs
+      ctx.beginPath();
+      ctx.moveTo(a.x+i*10-4, a.y-16);
+      ctx.lineTo(a.x+i*10, a.y-20);
+      ctx.lineTo(a.x+i*10+4, a.y-16);
+      ctx.stroke();
+    }
+  } else if(a.hazardType==='beehive'){
+    // Drifting beehive
+    const bx = a.x + Math.sin(t*2)*a.r*0.7;
+    ctx.fillStyle='#f0c040';
+    ctx.beginPath();
+    ctx.ellipse(bx, a.y-18, 10, 14, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle='#a06010';
+    ctx.lineWidth=1.5;
+    ctx.stroke();
+    // Bees
+    for(let i=0;i<2;i++){
+      const ba = t*4+i*Math.PI;
+      const bex = bx+Math.cos(ba)*16, bey=a.y-18+Math.sin(ba)*8;
+      ctx.fillStyle='#f0c040';
+      ctx.beginPath(); ctx.ellipse(bex,bey,4,3,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#333';
+      ctx.beginPath(); ctx.ellipse(bex,bey,2,3,0,0,Math.PI*2); ctx.fill();
+    }
+  } else if(a.hazardType==='spider'){
+    // Spider monkey that blocks periodically
+    const blocking = (t%1.5)<0.4;
+    const sy = blocking ? a.y-20 : a.y-38;
+    ctx.fillStyle='#8B4513';
+    ctx.beginPath(); ctx.ellipse(a.x, sy, 9, 7, 0, 0, Math.PI*2); ctx.fill();
+    // Eyes
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(a.x-4,sy-2,2,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(a.x+4,sy-2,2,0,Math.PI*2); ctx.fill();
+    ctx.fillStyle='#000';
+    ctx.beginPath(); ctx.arc(a.x-4,sy-2,1,0,Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(a.x+4,sy-2,1,0,Math.PI*2); ctx.fill();
+    // Hanging rope
+    ctx.strokeStyle='#5a3a1a';
+    ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(a.x,a.y-8); ctx.lineTo(a.x,sy+7); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderVine(){
+  if(monkey.flying) return;
+  const combo5 = combo>=5;
+
+  // Pulsing for combo 5+
+  const pulse = combo5 ? 0.5+0.5*Math.sin(Date.now()*0.008) : 1;
+  const vineW = 3 + combo*0.5;
+  const hue = monkey.vineHue;
+
+  ctx.save();
+  ctx.strokeStyle = `hsl(${hue},${combo5?100:70}%,${50+pulse*20}%)`;
+  ctx.lineWidth = vineW * (combo5?1+pulse*0.3:1);
+  ctx.lineCap='round';
+  ctx.shadowColor = `hsl(${hue},80%,50%)`;
+  ctx.shadowBlur = combo>=3 ? 12 : 4;
+  ctx.beginPath();
+  ctx.moveTo(monkey.anchorX, monkey.anchorY);
+  ctx.lineTo(monkey.x, monkey.y);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderTrail(){
+  ctx.save();
+  for(let t of monkey.trail){
+    const frac = t.t/0.4;
+    ctx.globalAlpha = frac*0.5;
+    ctx.fillStyle = `hsl(${monkey.vineHue},60%,60%)`;
+    ctx.beginPath();
+    ctx.arc(t.x,t.y,3*frac,0,Math.PI*2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function renderMonkey(){
+  ctx.save();
+  const mx=monkey.x, my=monkey.y;
+
+  // Body
+  ctx.fillStyle='#8B4513';
+  ctx.beginPath(); ctx.ellipse(mx, my, 10, 12, 0, 0, Math.PI*2); ctx.fill();
+
+  // Head
+  ctx.fillStyle='#A0522D';
+  ctx.beginPath(); ctx.arc(mx, my-14, 9, 0, Math.PI*2); ctx.fill();
+
+  // Face
+  ctx.fillStyle='#DEB887';
+  ctx.beginPath(); ctx.ellipse(mx, my-12, 6, 5, 0, 0, Math.PI*2); ctx.fill();
+
+  // Eyes
+  ctx.fillStyle='#fff';
+  ctx.beginPath(); ctx.arc(mx-4, my-15, 2.5, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(mx+4, my-15, 2.5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle='#222';
+  ctx.beginPath(); ctx.arc(mx-4, my-15, 1.3, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(mx+4, my-15, 1.3, 0, Math.PI*2); ctx.fill();
+
+  // Tail
+  ctx.strokeStyle='#8B4513';
+  ctx.lineWidth=4; ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(mx, my+10);
+  ctx.quadraticCurveTo(mx+20, my+25, mx+15, my+40);
+  ctx.stroke();
+
+  // Arms (flying = outstretched)
+  ctx.strokeStyle='#8B4513';
+  ctx.lineWidth=4;
+  if(monkey.flying){
+    ctx.beginPath(); ctx.moveTo(mx,my-4); ctx.lineTo(mx-18,my-16); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx,my-4); ctx.lineTo(mx+18,my-16); ctx.stroke();
+  } else {
+    // One arm up holding vine
+    const armAng = monkey.angle;
+    ctx.beginPath();
+    ctx.moveTo(mx, my-6);
+    ctx.lineTo(mx - Math.sin(armAng)*18, my - Math.cos(armAng)*18 - 6);
+    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(mx,my-4); ctx.lineTo(mx+14,my); ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function renderParticles(){
+  ctx.save();
+  for(let p of particles){
+    const frac = p.life/p.maxLife;
+    ctx.globalAlpha = frac;
+
+    if(p.ring && p.ringR!==undefined){
+      ctx.strokeStyle=`hsl(${p.hue},100%,70%)`;
+      ctx.lineWidth=3*frac;
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.ringR,0,Math.PI*2); ctx.stroke();
+    } else if(p.type==='leaf'){
+      ctx.fillStyle=`hsl(${p.hue},60%,50%)`;
+      ctx.save();
+      ctx.translate(p.x,p.y);
+      ctx.rotate(p.life*10);
+      ctx.beginPath();
+      ctx.ellipse(0,0,p.r*1.5,p.r*0.7,0,0,Math.PI*2);
+      ctx.fill();
+      ctx.restore();
+    } else {
+      ctx.fillStyle=`hsl(${p.hue},80%,60%)`;
+      ctx.beginPath(); ctx.arc(p.x,p.y,p.r*frac,0,Math.PI*2); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+// ─── Start screen ────────────────────────────────────────────────────────────
+let startPulse=0;
+function renderStart(){
+  // Background
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#0a1a08');
+  sky.addColorStop(1,'#1a3a18');
+  ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+
+  // Canopy silhouettes
+  ctx.fillStyle='rgba(20,50,20,0.8)';
+  for(let i=0;i<6;i++){
+    ctx.beginPath();
+    ctx.ellipse(W*0.1+i*W*0.18, H*0.18, 60,50, 0,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  startPulse += 0.04;
+
+  // Title
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+
+  // Glow
+  ctx.save();
+  ctx.shadowColor='#4aff4a';
+  ctx.shadowBlur=30+Math.sin(startPulse)*10;
+  ctx.fillStyle='#7dff7d';
+  ctx.font=`bold ${Math.round(W*0.13)}px 'Segoe UI',sans-serif`;
+  ctx.fillText('CANOPY', W/2, H*0.28);
+  ctx.fillStyle='#4adf4a';
+  ctx.font=`bold ${Math.round(W*0.1)}px 'Segoe UI',sans-serif`;
+  ctx.fillText('SLING', W/2, H*0.38);
+  ctx.restore();
+
+  // Monkey preview
+  ctx.save();
+  const swingA = Math.sin(startPulse*1.5)*0.5;
+  const ancX = W/2, ancY = H*0.5;
+  const ropeL = 80;
+  const mxP = ancX + Math.sin(swingA)*ropeL;
+  const myP = ancY + Math.cos(swingA)*ropeL;
+
+  // Branch
+  ctx.fillStyle='#5a3a1a';
+  ctx.fillRect(ancX-40,ancY-8,80,14);
+  ctx.fillStyle='#3a7a2a';
+  ctx.beginPath(); ctx.ellipse(ancX, ancY-4, 36, 7, 0,0, Math.PI*2); ctx.fill();
+
+  // Vine
+  ctx.strokeStyle='#7ddf4a';
+  ctx.lineWidth=3; ctx.lineCap='round';
+  ctx.beginPath(); ctx.moveTo(ancX,ancY); ctx.lineTo(mxP,myP); ctx.stroke();
+
+  // Mini monkey
+  ctx.fillStyle='#8B4513';
+  ctx.beginPath(); ctx.ellipse(mxP,myP,8,10,0,0,Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(mxP,myP-11,7,0,Math.PI*2); ctx.fill();
+  ctx.fillStyle='#A0522D';
+  ctx.beginPath(); ctx.ellipse(mxP,myP-9,5,4,0,0,Math.PI*2); ctx.fill();
+  ctx.restore();
+
+  // Tap to start
+  const alpha = 0.5+0.5*Math.sin(startPulse*2);
+  ctx.globalAlpha=alpha;
+  ctx.fillStyle='#ffffff';
+  ctx.font=`bold ${Math.round(W*0.055)}px 'Segoe UI',sans-serif`;
+  ctx.fillText('TAP TO START', W/2, H*0.75);
+  ctx.globalAlpha=1;
+
+  // Instructions
+  ctx.fillStyle='rgba(200,255,200,0.55)';
+  ctx.font=`${Math.round(W*0.038)}px 'Segoe UI',sans-serif`;
+  ctx.fillText('Swing • Release • Grip • Repeat', W/2, H*0.83);
+
+  // Challenge banner text
+  if(challengeScore){
+    ctx.fillStyle='#8fdf8f';
+    ctx.font=`${Math.round(W*0.036)}px 'Segoe UI',sans-serif`;
+    ctx.fillText(`🎯 Beat ${challengeScore} pts to win!`, W/2, H*0.88);
+  }
+}
+
+// ─── Game over screen ─────────────────────────────────────────────────────────
+let goTimer=0;
+let goReady=false;
+let pbFlash=0;
+
+function renderGameOver(){
+  goTimer += 1/60;
+  if(goTimer>2) goReady=true;
+  pbFlash += 0.08;
+
+  const isPB = score>=best && score>0;
+
+  // Dark overlay
+  const sky = ctx.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,'#050d05');
+  sky.addColorStop(1,'#0a1a0a');
+  ctx.fillStyle=sky; ctx.fillRect(0,0,W,H);
+
+  // Subtle bg trees
+  ctx.fillStyle='rgba(20,50,20,0.4)';
+  for(let i=0;i<5;i++){
+    ctx.beginPath();
+    ctx.ellipse(W*0.1+i*W*0.22, H*0.15, 55,45,0,0,Math.PI*2);
+    ctx.fill();
+  }
+
+  ctx.textAlign='center';
+  ctx.textBaseline='middle';
+
+  // Death cause
+  ctx.fillStyle='rgba(200,200,200,0.55)';
+  ctx.font=`${Math.round(W*0.038)}px 'Segoe UI',sans-serif`;
+  ctx.fillText(deathCause||'Game Over', W/2, H*0.2);
+
+  // Score
+  ctx.save();
+  if(isPB){
+    ctx.shadowColor='#ffd700';
+    ctx.shadowBlur=20+Math.sin(pbFlash)*8;
+  }
+  ctx.fillStyle = isPB ? '#ffd700' : '#ffffff';
+  ctx.font=`bold ${Math.round(W*0.18)}px 'Segoe UI',sans-serif`;
+  ctx.fillText(score, W/2, H*0.34);
+  ctx.restore();
+
+  // PB badge
+  if(isPB){
+    ctx.save();
+    ctx.globalAlpha=0.6+0.4*Math.sin(pbFlash*2);
+    ctx.fillStyle='#ffd700';
+    ctx.font=`bold ${Math.round(W*0.055)}px 'Segoe UI',sans-serif`;
+    ctx.fillText('🏆 PERSONAL BEST!', W/2, H*0.46);
+    ctx.restore();
+  } else {
+    ctx.fillStyle='rgba(200,200,200,0.5)';
+    ctx.font=`${Math.round(W*0.042)}px 'Segoe UI',sans-serif`;
+    ctx.fillText(`Best: ${best}`, W/2, H*0.46);
+  }
+
+  // Best combo
+  ctx.fillStyle='rgba(180,180,255,0.7)';
+  ctx.font=`${Math.round(W*0.038)}px 'Segoe UI',sans-serif`;
+  ctx.fillText(`Best combo: ×${maxCombo}`, W/2, H*0.53);
+
+  // Phase reached
+  const ph = getPhase();
+  ctx.fillStyle=ph.color;
+  ctx.font=`${Math.round(W*0.042)}px 'Segoe UI',sans-serif`;
+  ctx.fillText(`You reached: ${ph.name}`, W/2, H*0.6);
+
+  // Play Again button
+  if(goReady){
+    const bw=W*0.75, bh=52, bx=W/2-bw/2, by=H*0.7;
+    const btnPulse = 0.85+0.15*Math.sin(pbFlash*3);
+    ctx.save();
+    ctx.globalAlpha=btnPulse;
+    const g=ctx.createLinearGradient(bx,by,bx,by+bh);
+    g.addColorStop(0,'#4aff4a');
+    g.addColorStop(1,'#2ab82a');
+    ctx.fillStyle=g;
+    ctx.beginPath(); ctx.roundRect(bx,by,bw,bh,12); ctx.fill();
+    ctx.fillStyle='#0a2a0a';
+    ctx.font=`bold ${Math.round(W*0.055)}px 'Segoe UI',sans-serif`;
+    ctx.textBaseline='middle';
+    ctx.fillText('PLAY AGAIN', W/2, by+bh/2);
+    ctx.restore();
+
+    // Share button
+    const sw=W*0.55, sh=40, sx=W/2-sw/2, sy=H*0.82;
+    ctx.fillStyle='rgba(80,180,80,0.3)';
+    ctx.strokeStyle='rgba(100,220,100,0.6)';
+    ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.roundRect(sx,sy,sw,sh,10); ctx.fill(); ctx.stroke();
+    ctx.fillStyle='rgba(200,255,200,0.85)';
+    ctx.font=`${Math.round(W*0.038)}px 'Segoe UI',sans-serif`;
+    ctx.fillText('🌿 Challenge a Friend', W/2, sy+sh/2);
+  } else {
+    // Countdown hint
+    const rem = Math.ceil(2-goTimer);
+    ctx.fillStyle='rgba(150,150,150,0.4)';
+    ctx.font=`${Math.round(W*0.04)}px 'Segoe UI',sans-serif`;
+    ctx.fillText(`(${rem})`, W/2, H*0.72);
+  }
+}
+
+// ─── Input ────────────────────────────────────────────────────────────────────
+function handleInput(e){
+  if(e.type==='pointerdown'){e.preventDefault();}
+
+  if(state==='start'){
+    state='playing';
+    goTimer=0; goReady=false; pbFlash=0;
+    initGame();
+    return;
+  }
+
+  if(state==='gameover'){
+    if(!goReady) return;
+
+    // Check share button tap
+    if(e.type==='pointerdown'){
+      const bx=W*0.125, by=H*0.82, bw=W*0.75, bh=40;
+      const cx = e.clientX - wrap.getBoundingClientRect().left;
+      const cy = e.clientY - wrap.getBoundingClientRect().top;
+      if(cx>=bx && cx<=bx+bw && cy>=by && cy<=by+bh){
+        doShare();
+        return;
+      }
+    }
+
+    // Restart
+    state='playing';
+    goTimer=0; goReady=false; pbFlash=0;
+    initGame();
+    return;
+  }
+
+  // Playing: release monkey
+  if(state==='playing' && !monkey.flying && !slowMo){
+    releaseMonkey();
+  }
+}
+
+canvas.addEventListener('pointerdown', handleInput);
+window.addEventListener('keydown', e=>{
+  if(e.code==='Space'||e.code==='Enter'){
+    e.preventDefault();
+    handleInput(e);
+  }
+});
+
+// ─── Share ────────────────────────────────────────────────────────────────────
+function doShare(){
+  const ph = getPhase();
+  const url = `${location.origin}${location.pathname}?challenge=${score}&phase=${encodeURIComponent(ph.name)}`;
+  const text = `I reached ${ph.name} with a ×${maxCombo} combo in Canopy Sling 🐒 Can you beat ${score} pts? `;
+  if(navigator.share){
+    navigator.share({title:'Canopy Sling', text, url}).catch(()=>{});
+  } else {
+    navigator.clipboard.writeText(text+url).then(()=>{
+      alert('Challenge link copied!');
+    }).catch(()=>{
+      prompt('Copy your challenge link:', text+url);
+    });
+  }
+}
+
+// ─── Bootstrap ────────────────────────────────────────────────────────────────
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
